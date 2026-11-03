@@ -6,6 +6,7 @@ set PY=py
 set ARCH_ARG=
 set NN_DEFS=
 set NN_BUCKETS=8
+set NN_INBUCKETS=4
 
 :parse_args
 if "%~1"=="" goto args_done
@@ -25,8 +26,21 @@ if /I "%~1"=="HIDDEN" (
     shift
     goto parse_args
 )
+if /I "%~1"=="INBUCKETS" (
+    set "NN_INBUCKETS=%~2"
+    shift
+    shift
+    goto parse_args
+)
 set "ARG=%~1"
-
+rem BUCKETS=N / HIDDEN=N / INBUCKETS=N must match the net being embedded
+rem (defaults: 8 output buckets and 4 king input buckets here, i.e. sloth_kb4_ob8 nets / 512 hidden
+rem in nnue.h; use INBUCKETS=1 for older nets without input buckets)
+if /I "!ARG:~0,10!"=="INBUCKETS=" (
+    set "NN_INBUCKETS=!ARG:~10!"
+    shift
+    goto parse_args
+)
 if /I "!ARG:~0,8!"=="BUCKETS=" (
     set "NN_BUCKETS=!ARG:~8!"
     shift
@@ -51,7 +65,7 @@ set "EVALFILE=%~1"
 shift
 goto parse_args
 :args_done
-set "NN_DEFS=!NN_DEFS! -DNN_OUTPUT_BUCKETS=!NN_BUCKETS!"
+set "NN_DEFS=!NN_DEFS! -DNN_OUTPUT_BUCKETS=!NN_BUCKETS! -DNN_INPUT_BUCKETS=!NN_INBUCKETS!"
 
 if "%ARCH_ARG%"=="" goto all
 if /I "%ARCH_ARG%"=="SSE3" goto sse3
@@ -96,7 +110,7 @@ call :build avx512 "-march=skylake-avx512 -mavx512f -mavx512cd -mavx512bw -mavx5
 goto end
 
 :build
-echo Building %~1 version...
+echo Building %~1 version... (net shape:%NN_DEFS%)
 set ARCH_FLAGS=%~2
 set EXTRA_FLAGS=
 set NNUE_SRC=

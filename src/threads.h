@@ -26,9 +26,6 @@ namespace Sloth {
             int maxPly;
             int depth;
             U64 nodes;
-            
-            bool followPV;
-            bool scorePV;
 
             SearchStack ss[MAX_PLY + 1]; // +1, negamax is entered at ply MAX_PLY before its ply guard
 
@@ -48,6 +45,7 @@ namespace Sloth {
         extern std::atomic<bool> pondering;
         extern std::atomic<bool> timeControlActive;
         extern std::atomic<int> startTimeMs;
+        extern std::atomic<int> softStopTimeMs;
         extern std::atomic<int> stopTimeMs;
         extern std::atomic<bool> searchRunning;
 

@@ -10,7 +10,7 @@
 
 
 #undef ASSERT
-#  define ASSERT(a)
+#define ASSERT(a)
 
 static void my_free(void * address) {
 
@@ -18,7 +18,6 @@ static void my_free(void * address) {
 
    free(address);
 }
-
 
 static void my_fatal(const char format[], ...) {
 
@@ -33,7 +32,6 @@ static void my_fatal(const char format[], ...) {
    exit(EXIT_FAILURE);
    // abort();
 }
-
 
 static void * my_malloc(int size) {
 

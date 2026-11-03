@@ -17,28 +17,28 @@ namespace Sloth {
 		U64  bbsCopy[12], occCopies[3];                         \
 		int  side, enPassant, castle, fifty;                    \
 		U64  hashKeyCopy = pos.hashKey;                         \
-		memcpy(bbsCopy,   pos.bitboards,   96);                 \
-		memcpy(occCopies, pos.occupancies, 24);                 \
+		memcpy(bbsCopy,        pos.bitboards, 96);       \
+		memcpy(occCopies,      pos.occupancies, 24);     \
 		side       = pos.sideToMove;                            \
 		enPassant  = pos.enPassant;                             \
 		castle     = pos.castle;                                \
 		fifty      = pos.fifty;
 
 	#define takeBackNoAcc(pos)                                   \
-		memcpy(pos.bitboards, bbsCopy,     96);                  \
-		memcpy(pos.occupancies, occCopies, 24);                  \
+		memcpy(pos.bitboards, bbsCopy,   96);             \
+		memcpy(pos.occupancies, occCopies, 24);           \
 		pos.sideToMove = side;                                   \
 		pos.enPassant  = enPassant;                              \
 		pos.castle     = castle;                                 \
 		pos.fifty      = fifty;                                  \
 		pos.hashKey    = hashKeyCopy;
 
-	#define copyBoard(pos)                                          \
-		copyBoardNoAcc(pos)                                         \
-		NN_Accumulator nnue_acc_copy;                               \
+	#define copyBoard(pos)                                      \
+		copyBoardNoAcc(pos)                                     \
+		NN_Accumulator nnue_acc_copy;                           \
 		memcpy(nnue_acc_copy, pos.nnue_acc, sizeof(nnue_acc_copy));
 
-	#define takeBack(pos)                                           \
+	#define takeBack(pos)                                        \
 		memcpy(pos.nnue_acc, nnue_acc_copy, sizeof(nnue_acc_copy)); \
 		takeBackNoAcc(pos)
 
@@ -58,7 +58,11 @@ namespace Sloth {
 		U64 repetitionTable[1000];
 		int repetitionIndex = 0;
 
-		int makeMove(Position& pos, int move, int moveFlag);
+		int makeMove(Position& pos, int move, int moveFlag, bool updateAccumulator = true);
+
+		// Brings nnue_acc up to date with `move`, which makeMove(..., false) has just made
+		void updateAccumulator(int move);
+		int lastCaptured = -1; // piece captured by the last makeMove, -1 if none
 
 		Position parseFen(const char *fen);
 

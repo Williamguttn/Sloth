@@ -67,10 +67,29 @@ namespace Sloth {
 		return finalKey;
 	}
 
-	int Position::makeMove(Position& pos, int move, int moveFlag) {
+	static inline void nnKingSquares(const Position& pos, int ksq[2]) {
+		ksq[0] = pos.bitboards[Piece::K] ? (Bitboards::getLs1bIndex(pos.bitboards[Piece::K]) ^ 56) : 4;
+		ksq[1] = pos.bitboards[Piece::k] ? (Bitboards::getLs1bIndex(pos.bitboards[Piece::k]) ^ 56) : 60;
+	}
+
+	// Rebuild one perspective of the accumulator from the bitboards
+	static void nnRefreshSide(Position& pos, int side, const int ksq[2]) {
+		nn_init_side(pos.nnue_acc, side);
+		for (int piece = Piece::P; piece <= Piece::k; piece++) {
+			U64 pieces = pos.bitboards[piece];
+			int piece_type = piece % 6;  // 0-5 for NNUE
+			int color = (piece < 6) ? 0 : 1;  // 0 for white, 1 for black
+			while (pieces) {
+				int sq = Bitboards::getLs1bIndex(pieces);
+				nn_add_piece(pos.nnue_acc, side, ksq[side], piece_type, color, sq ^ 56);  // a1=56 -> a1=0
+				popBit(pieces, sq);
+			}
+		}
+	}
+
+	int Position::makeMove(Position& pos, int move, int moveFlag, bool updateAccumulator) {
 		// quiet
 		if (moveFlag == MoveType::allMoves) {
-			// Accumulator not updated before legality check
 			copyBoardNoAcc(pos);
 
 			int sourceSquare = getMoveSource(move);
@@ -221,8 +240,6 @@ namespace Sloth {
 			pos.occupancies[Colors::both] |= pos.occupancies[Colors::white];
 			pos.occupancies[Colors::both] |= pos.occupancies[Colors::black];
 
-			int colorIdx = (pos.sideToMove == Colors::white ? 0 : 1);
-
 			pos.sideToMove ^= 1;
 			hashKey ^= Zobrist::sideKey;
 
@@ -233,42 +250,51 @@ namespace Sloth {
 				return 0;
 			}
 
-			if (castlingFlag || promotedPiece || enPassantFlag) {
-				// full rebuild with converted squares
-				nn_init_accumulator(pos.nnue_acc);
-				for (int piece = Piece::P; piece <= Piece::k; piece++) {
-					U64 pieces = pos.bitboards[piece];
-					int piece_type = piece % 6;  // 0-5 for NNUE
-					int color = (piece < 6) ? 0 : 1;  // 0 for white, 1 for black
-					while (pieces) {
-						int sq = Bitboards::getLs1bIndex(pieces);
-						int standard_sq = sq ^ 56;  // converting the a1=56 indexing to standard a1=0
-						nn_add_piece(pos.nnue_acc, piece_type, color, standard_sq);
-						popBit(pieces, sq);
-					}
-				}
-			}
-			else {
+			pos.lastCaptured = capturedPieceType;
 
-				int standard_source = sourceSquare ^ 56;
-				int standard_target = targetSquare ^ 56;
-				if (captureFlag) {
-					nn_capture_piece(pos.nnue_acc, piece % 6, colorIdx, standard_source, standard_target, capturedPieceType % 6);
-				} else {
-					nn_mov_piece(pos.nnue_acc, piece % 6, colorIdx, standard_source, standard_target);
-				}
-			}
+			if (updateAccumulator) pos.updateAccumulator(move);
 
 			return 1;
 		}
 		else {
 			// capture
 			if (getMoveCapture(move)) {
-				return makeMove(pos, move, MoveType::allMoves);   // added return - fixes crash/bad performance in GCC & Clang - JA
+				return makeMove(pos, move, MoveType::allMoves, updateAccumulator);   // added return - fixes crash/bad performance in GCC & Clang - JA
 				
 			}
 			else
 				return 0; // dont make the move
+		}
+	}
+
+	void Position::updateAccumulator(int move) {
+		int sourceSquare = getMoveSource(move);
+		int targetSquare = getMoveTarget(move);
+		int piece = getMovePiece(move);
+		int colorIdx = sideToMove ^ 1; // the move is made, so the mover is the side not to move
+
+		int ksq[2];
+		nnKingSquares(*this, ksq);
+
+		if (getMoveCastling(move) || getMovePromotion(move) || getMoveEnpassant(move)) {
+			// full rebuild
+			nnRefreshSide(*this, 0, ksq);
+			nnRefreshSide(*this, 1, ksq);
+			return;
+		}
+
+		int standard_source = sourceSquare ^ 56;
+		int standard_target = targetSquare ^ 56;
+		bool refreshMover = (piece % 6 == 5) && nn_king_move_needs_refresh(colorIdx, standard_source, standard_target);
+
+		for (int side = 0; side < 2; side++) {
+			if (refreshMover && side == colorIdx) {
+				nnRefreshSide(*this, side, ksq);
+			} else if (getMoveCapture(move)) {
+				nn_capture_piece(nnue_acc, side, ksq[side], piece % 6, colorIdx, standard_source, standard_target, lastCaptured % 6);
+			} else {
+				nn_mov_piece(nnue_acc, side, ksq[side], piece % 6, colorIdx, standard_source, standard_target);
+			}
 		}
 	}
 
@@ -373,18 +399,10 @@ namespace Sloth {
 
 		hashKey = Zobrist::generateHashKey(*this);
 
-		nn_init_accumulator(nnue_acc);
-		for (int piece = Piece::P; piece <= Piece::k; piece++) {
-			U64 pieces = bitboards[piece];
-			int piece_type = piece % 6;  // 0-5
-			int color = (piece < 6) ? 0 : 1;  // 0 for white, 1 for black
-			while (pieces) {
-				int sq = Bitboards::getLs1bIndex(pieces);
-				int standard_sq = sq ^ 56;
-				nn_add_piece(nnue_acc, piece_type, color, standard_sq);
-				popBit(pieces, sq);
-			}
-		}
+		int ksq[2];
+		nnKingSquares(*this, ksq);
+		nnRefreshSide(*this, 0, ksq);
+		nnRefreshSide(*this, 1, ksq);
 
 		return *this;
 	}

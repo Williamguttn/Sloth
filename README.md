@@ -11,15 +11,12 @@
 
 Sloth is a decent UCI chess engine written in C++, although significant parts of its source code are written in a C stylish code.
 
-  
-
-Sloth is a beginner project, and can therefore not be compared/matched against powerful engines like Stockfish. Up until version 2.1, it utilized hand-crafted evaluation. But now, it is equipped with a bootstrapped NNUE that was trained on a dataset of 250M selfplay positions. 2.4 includes a default NNUE with 8 output buckets picked by piece count.
-
+Sloth started as a beginner project, but over time, it has become a fairly strong chess engine. Up until version 2.1, it utilized hand-crafted evaluation. But now, it is equipped with a bootstrapped NNUE that was trained on a dataset of 773M selfplay positions. The data does not use labeling from any engine other than older versions of Sloth.
   
 
 # Rating
 
-On the complete CCRL 40/15 rating list, Sloth currently sits at 3167 `±` 63. With only 23 games, there is uncertainty involved.
+On the CCRL 40/15 rating list, Sloth 2.3 currently sits at 3169 `±` 22.
 
 Sloth also plays online every once in a while on Lichess:
 [SlothComputer on Lichess](https://lichess.org/@/SlothComputer)

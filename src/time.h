@@ -21,31 +21,19 @@ namespace Sloth {
 
         bool ponderPlayed = false;
 
-        int movesToGo = 30;
+        int movesToGo = 0;
         int moveTime = -1;
         int time = -1;
         int inc = 0;
         int startTime = 0;
+        int softStopTime = 0;
         int stopTime = 0;
         int timeSet = 0;
-        
-        int gamePhase = 0;        // 0=opening, 1=midgame, 2=endgame
-        int moveNumber = 1;
-        
-        float openingTimeFactor = 0.8f;    // Use less time in opening
-        float midgameTimeFactor = 1.0f;    // Standard time in midgame
-        float endgameTimeFactor = 1.2f;    // Use more time in endgame
-        float criticalPositionFactor = 1.5f; // More time for critical positions
-        
+
         int getTimeMs();
         void communicate();
-        
-        void initTimeControl(int timeLeft, int increment, int movesToTimeControl);
-        int calculateMoveTime();
-        void adjustTimeForPosition(bool isCritical);
-        void setGamePhase(int phase);
-        bool shouldStopSearch();
-        void updateMoveNumber(int move);
+
+        void allocate();
     };
 }
 #endif

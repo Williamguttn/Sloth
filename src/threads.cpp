@@ -14,6 +14,7 @@ namespace Sloth {
         std::atomic<bool> pondering{false};
         std::atomic<bool> timeControlActive{false};
         std::atomic<int> startTimeMs{0};
+        std::atomic<int> softStopTimeMs{0};
         std::atomic<int> stopTimeMs{0};
         std::atomic<bool> searchRunning{false};
 
@@ -63,8 +64,6 @@ namespace Sloth {
                 td.maxPly = 0;
                 td.depth = 0;
                 td.nodes = 0;
-                td.followPV = false;
-                td.scorePV = false;
                 
                 // Initialize arrays to zero
                 memset(td.ss, 0, sizeof(td.ss));
@@ -144,6 +143,7 @@ namespace Sloth {
             pondering.store(ponder, std::memory_order_relaxed);
             timeControlActive.store(pos.time.timeSet == 1, std::memory_order_relaxed);
             startTimeMs.store(pos.time.startTime, std::memory_order_relaxed);
+            softStopTimeMs.store(pos.time.softStopTime, std::memory_order_relaxed);
             stopTimeMs.store(pos.time.stopTime, std::memory_order_relaxed);
 
             searchRunning.store(true, std::memory_order_relaxed);

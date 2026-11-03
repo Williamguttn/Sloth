@@ -57,9 +57,25 @@ static inline int64_t v_hsum32(nn_vec v) {
 static_assert(NN_HIDDEN % NN_LANES == 0, "NN_HIDDEN must be a multiple of the SIMD width");
 #endif
 
+#if NN_INPUT_BUCKETS == 4
+// 4kb bucket layout
+static const int NN_BUCKET_LAYOUT[32] = {
+    0, 0, 1, 1,
+    2, 2, 2, 2,
+    3, 3, 3, 3,
+    3, 3, 3, 3,
+    3, 3, 3, 3,
+    3, 3, 3, 3,
+    3, 3, 3, 3,
+    3, 3, 3, 3,
+};
+#elif NN_INPUT_BUCKETS != 1
+#error "no king bucket layout for this NN_INPUT_BUCKETS (supported: 1, 4)"
+#endif
+
 #pragma pack(push, 1)
-struct NN_Network { // (768 -> NN_HIDDEN)x2 -> NN_OUTPUT_BUCKETS
-    int16_t featureWeights[768][NN_HIDDEN];
+struct NN_Network { // (768 x NN_INPUT_BUCKETS -> NN_HIDDEN)x2 -> NN_OUTPUT_BUCKETS
+    int16_t featureWeights[NN_INPUT_BUCKETS * 768][NN_HIDDEN]; // bucket-major
     int16_t featureBias[NN_HIDDEN];
     int16_t outputWeights[NN_OUTPUT_BUCKETS][2 * NN_HIDDEN];
     int16_t outputBias[NN_OUTPUT_BUCKETS];
@@ -76,7 +92,7 @@ static bool nn_size_matches(size_t size) {
 
 #ifdef EVALFILE_EMBEDDED
 static_assert(sizeof(gEmbeddedNNUEData) == sizeof(NN_Network) || sizeof(gEmbeddedNNUEData) == NN_FILE_SIZE_PADDED,
-              "embedded net does not match NN_HIDDEN / NN_OUTPUT_BUCKETS -- pass the right -DNN_OUTPUT_BUCKETS=N / -DNN_HIDDEN=N");
+              "embedded net does not match NN_HIDDEN / NN_INPUT_BUCKETS / NN_OUTPUT_BUCKETS -- pass the right -DNN_HIDDEN=N / -DNN_INPUT_BUCKETS=N / -DNN_OUTPUT_BUCKETS=N");
 #endif
 
 static bool nn_simd_output_ok = false;
@@ -120,17 +136,36 @@ int nn_load(const char* filename) {
 #endif
 }
 
-void nn_init_accumulator(NN_Accumulator acc) {
-    memcpy(acc[0], nn_net.featureBias, sizeof(nn_net.featureBias));
-    memcpy(acc[1], nn_net.featureBias, sizeof(nn_net.featureBias));
+void nn_init_side(NN_Accumulator acc, int side) {
+    memcpy(acc[side], nn_net.featureBias, sizeof(nn_net.featureBias));
 }
 
-static inline int nn_white_index(int piece_type, int piece_color, int sq) {
-    return 64 * piece_type + sq + (piece_color == 0 ? 0 : 384);
+// Bullet "ChessBucketsMirrored"
+struct NN_View {
+    int base;
+    int flip;
+};
+
+static inline NN_View nn_view(int side, int ksq) {
+#if NN_INPUT_BUCKETS > 1
+    const int k = side == 0 ? ksq : (ksq ^ 56);
+    const int file = k & 7;
+    const int bucket = NN_BUCKET_LAYOUT[(k >> 3) * 4 + (file > 3 ? 7 - file : file)];
+    return { 768 * bucket, file > 3 ? 7 : 0 };
+#else
+    (void)side; (void)ksq;
+    return { 0, 0 };
+#endif
 }
 
-static inline int nn_black_index(int piece_type, int piece_color, int sq) {
-    return 64 * piece_type + (sq ^ 56) + (piece_color == 0 ? 384 : 0);
+bool nn_king_move_needs_refresh(int side, int from, int to) {
+    const NN_View a = nn_view(side, from), b = nn_view(side, to);
+    return a.base != b.base || a.flip != b.flip;
+}
+
+static inline int nn_index(int side, NN_View v, int piece_type, int piece_color, int sq) {
+    const int s = side == 0 ? sq : (sq ^ 56);
+    return v.base + (piece_color == side ? 0 : 384) + 64 * piece_type + (s ^ v.flip);
 }
 
 static inline const int16_t* nn_col(int index) {
@@ -180,31 +215,22 @@ static inline void nn_acc_add_sub_sub(int16_t* acc, const int16_t* add, const in
 #endif
 }
 
-void nn_add_piece(NN_Accumulator acc, int piece_type, int piece_color, int sq) {
-    nn_acc_add(acc[0], nn_col(nn_white_index(piece_type, piece_color, sq)));
-    nn_acc_add(acc[1], nn_col(nn_black_index(piece_type, piece_color, sq)));
+void nn_add_piece(NN_Accumulator acc, int side, int ksq, int piece_type, int piece_color, int sq) {
+    const NN_View v = nn_view(side, ksq);
+    nn_acc_add(acc[side], nn_col(nn_index(side, v, piece_type, piece_color, sq)));
 }
 
-void nn_del_piece(NN_Accumulator acc, int piece_type, int piece_color, int sq) {
-    nn_acc_sub(acc[0], nn_col(nn_white_index(piece_type, piece_color, sq)));
-    nn_acc_sub(acc[1], nn_col(nn_black_index(piece_type, piece_color, sq)));
+void nn_mov_piece(NN_Accumulator acc, int side, int ksq, int piece_type, int piece_color, int from, int to) {
+    const NN_View v = nn_view(side, ksq);
+    nn_acc_add_sub(acc[side], nn_col(nn_index(side, v, piece_type, piece_color, to)),
+                              nn_col(nn_index(side, v, piece_type, piece_color, from)));
 }
 
-void nn_mov_piece(NN_Accumulator acc, int piece_type, int piece_color, int from, int to) {
-    nn_acc_add_sub(acc[0], nn_col(nn_white_index(piece_type, piece_color, to)),
-                           nn_col(nn_white_index(piece_type, piece_color, from)));
-    nn_acc_add_sub(acc[1], nn_col(nn_black_index(piece_type, piece_color, to)),
-                           nn_col(nn_black_index(piece_type, piece_color, from)));
-}
-
-void nn_capture_piece(NN_Accumulator acc, int piece_type, int piece_color, int from, int to, int captured_type) {
-    const int enemy = piece_color ^ 1;
-    nn_acc_add_sub_sub(acc[0], nn_col(nn_white_index(piece_type, piece_color, to)),
-                               nn_col(nn_white_index(piece_type, piece_color, from)),
-                               nn_col(nn_white_index(captured_type, enemy, to)));
-    nn_acc_add_sub_sub(acc[1], nn_col(nn_black_index(piece_type, piece_color, to)),
-                               nn_col(nn_black_index(piece_type, piece_color, from)),
-                               nn_col(nn_black_index(captured_type, enemy, to)));
+void nn_capture_piece(NN_Accumulator acc, int side, int ksq, int piece_type, int piece_color, int from, int to, int captured_type) {
+    const NN_View v = nn_view(side, ksq);
+    nn_acc_add_sub_sub(acc[side], nn_col(nn_index(side, v, piece_type, piece_color, to)),
+                                  nn_col(nn_index(side, v, piece_type, piece_color, from)),
+                                  nn_col(nn_index(side, v, captured_type, piece_color ^ 1, to)));
 }
 
 // Squared Clipped ReLU: clamp(x, 0, QA)^2
@@ -241,6 +267,7 @@ static inline int64_t nn_screlu_dot(const int16_t* x, const int16_t* w) {
     return total;
 }
 
+// divisor = ceil(32 / NN_OUTPUT_BUCKETS), bucket = (pieceCount - 2) / divisor, as seen in Bullet (MaterialCount<NN_OUTPUT_BUCKETS>::bucket())
 static inline int nn_output_bucket(int pieceCount) {
     const int divisor = (32 + NN_OUTPUT_BUCKETS - 1) / NN_OUTPUT_BUCKETS;
     int bucket = (pieceCount - 2) / divisor;

@@ -25,6 +25,7 @@ else
     TARGET_FLAGS :=
 endif
 
+# OpenBench runs `make -j EXE=<name> [CXX=...] [EVALFILE=...]` and expects a single binary called <name>. Build one native binary with the net embedded.
 ifeq ($(origin EXE),command line)
     EVALFILE ?= eval.nnue
     .DEFAULT_GOAL := openbench
@@ -35,8 +36,9 @@ COMMON  := -Ofast -flto -ftree-vectorize -funroll-loops -w \
            -fno-rtti -fstrict-aliasing -fomit-frame-pointer \
            -static -fuse-ld=lld
 
-BUCKETS ?= 8
-COMMON  += -DNN_OUTPUT_BUCKETS=$(BUCKETS)
+BUCKETS   ?= 8
+INBUCKETS ?= 4
+COMMON  += -DNN_OUTPUT_BUCKETS=$(BUCKETS) -DNN_INPUT_BUCKETS=$(INBUCKETS)
 ifdef HIDDEN
     COMMON  += -DNN_HIDDEN=$(HIDDEN)
 endif

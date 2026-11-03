@@ -36,6 +36,8 @@ namespace Sloth {
 	const int pieceValues[13] = { 100, 300, 300, 500, 900, VALUE_INFINITE, 100, 300, 300, 500, 900, VALUE_INFINITE, 0 };
 
 	void Search::clearHashTable() {
+		//if (game.time.ponder) return;
+
 		for (size_t b = 0; b < hashBuckets; b++) {
 			for (int i = 0; i < TT_BUCKET_SIZE; i++) {
 				hashTable[b].entries[i].keyXorData.store(0, std::memory_order_relaxed);
@@ -44,6 +46,7 @@ namespace Sloth {
 		}
 	}
 
+	// Called once per "go", so entries from earlier searches can be told apart and replaced first
 	void Search::newSearchGeneration() {
 		hashGeneration++;
 	}
@@ -151,16 +154,13 @@ namespace Sloth {
 					(storedFlag == hashfALPHA && score <= alpha) ||
 					(storedFlag == hashfBETA && score >= beta)) {
 					*hit = true;
-
 					return hashEntry;
 				}
 			} else {
 				*bestMove = storedBestMove;
 			}
-
 			return nullptr;
 		}
-
 		return nullptr;
 	}
 
@@ -172,6 +172,8 @@ namespace Sloth {
 		if (adjustedScore < -MATE_SCORE) adjustedScore -= threadData->ply;
 		if (adjustedScore > MATE_SCORE) adjustedScore += threadData->ply;
 
+		// Pick the slot: the same position if it is in the bucket, otherwise an empty slot,
+		// otherwise the entry worth least, where every search of age costs 8 plies of depth
 		HASHE* replace = &bucket->entries[0];
 		uint64_t replaceData = 0;
 		bool sameKey = false;
@@ -208,6 +210,7 @@ namespace Sloth {
 			int oldMove, oldDepth, oldFlag, oldScore;
 			unpackHashData(replaceData, &oldMove, &oldDepth, &oldFlag, &oldScore);
 
+			// Keep a clearly deeper entry from this search, unless the new result is exact
 			bool stale = hashDataGeneration(replaceData) != generation;
 			if (hashFlag != hashfEXACT && !stale && depth + 4 <= oldDepth) return;
 
@@ -221,7 +224,7 @@ namespace Sloth {
 	}
 
 	int hashFull() {
-		// Sample a portion of the hash table to estimate usage
+		// Sample the first 1000 entries, counting only those written or used by the current search
 		size_t sampleBuckets = std::min((size_t)(1000 / TT_BUCKET_SIZE), Search::hashBuckets);
 		int used = 0;
 
@@ -238,16 +241,14 @@ namespace Sloth {
 		return (int)(1000 * used / (sampleBuckets * TT_BUCKET_SIZE));
 	}
 
-	static void enablePVScoring(Movegen::MoveList* movelist, Threads::ThreadData* threadData) {
-		threadData->followPV = false;
+	// Accumulator only brought up to date once move is known to be searched
+	#define pushAccumulator(pos, move)                                   \
+		NN_Accumulator accCopy;                                          \
+		memcpy(accCopy, pos.nnue_acc, sizeof(accCopy));                  \
+		pos.updateAccumulator(move);
 
-		for (int i = 0; i < movelist->count; i++) {
-			if (threadData->pvTable[0][threadData->ply] == movelist->moves[i]) {
-				threadData->scorePV = true;
-				threadData->followPV = true;
-			}
-		}
-	}
+	#define popAccumulator(pos)                                          \
+		memcpy(pos.nnue_acc, accCopy, sizeof(accCopy));
 
 	void Search::printMoveScores(Movegen::MoveList* moveList, Position& pos, Threads::ThreadData* threadData) {
 		for (int i = 0; i < moveList->count; i++) {
@@ -382,7 +383,6 @@ namespace Sloth {
 		return gain[0];
 	}
 
-	// Quiets land between killers and bad captures
 	constexpr int PV_MOVE_SCORE      =  2000000;
 	constexpr int GOOD_CAPTURE_SCORE =  1000000;
 	constexpr int KILLER1_SCORE      =   900000;
@@ -390,12 +390,6 @@ namespace Sloth {
 	constexpr int BAD_CAPTURE_SCORE  = -1000000;
 
 	int scoreMove(int move, Position& pos, Threads::ThreadData* threadData) {
-		// TT move gets highest priority
-		if (threadData->scorePV && threadData->pvTable[0][threadData->ply] == move) {
-			threadData->scorePV = false;
-			return PV_MOVE_SCORE;
-		}
-		
 		if (getMoveCapture(move)) {
 			int victim = Piece::P;
 			int attacker = getMovePiece(move);
@@ -433,13 +427,11 @@ namespace Sloth {
 		int historyScore = threadData->historyMoves[piece][target];
 		int contScore = continuationHistoryScore(piece, target, threadData);
 
-		// Scale history score based on depth to maintain relevance
-		return (historyScore + contScore) / (1 + threadData->ply / HistoryPlyDivisor);
+		return historyScore + contScore;
 	}
 
-	void sortMoves(Movegen::MoveList* moveList, int bestMove, Position& pos, Threads::ThreadData* threadData) {
-		int* moveScores = new int[moveList->count];
-
+	// Ordering scores of the moves, in generation order
+	static void scoreMoves(Movegen::MoveList* moveList, int bestMove, Position& pos, Threads::ThreadData* threadData, int* moveScores) {
 		for (int i = 0; i < moveList->count; i++) {
 			if (bestMove == moveList->moves[i]) {
 				moveScores[i] = PV_MOVE_SCORE;
@@ -447,20 +439,31 @@ namespace Sloth {
 				moveScores[i] = scoreMove(moveList->moves[i], pos, threadData);
 			}
 		}
+	}
 
-		for (int i = 1; i < moveList->count; i++) {
-			int currentMove = moveList->moves[i];
-			int currentScore = moveScores[i];
-			int j = i - 1;
+	static inline void pickMove(Movegen::MoveList* moveList, int* moveScores, int c) {
+		int best = c;
+		for (int i = c + 1; i < moveList->count; i++) {
+			if (moveScores[i] > moveScores[best]) best = i;
+		}
+		if (best == c) return;
 
-			while (j >= 0 && moveScores[j] < currentScore) {
-				moveList->moves[j + 1] = moveList->moves[j];
-				moveScores[j + 1] = moveScores[j];
-				j--;
-			}
+		int bestMove = moveList->moves[best];
+		int bestScore = moveScores[best];
+		for (int i = best; i > c; i--) {
+			moveList->moves[i] = moveList->moves[i - 1];
+			moveScores[i] = moveScores[i - 1];
+		}
+		moveList->moves[c] = bestMove;
+		moveScores[c] = bestScore;
+	}
 
-			moveList->moves[j + 1] = currentMove;
-			moveScores[j + 1] = currentScore;
+	void sortMoves(Movegen::MoveList* moveList, int bestMove, Position& pos, Threads::ThreadData* threadData) {
+		int moveScores[256];
+
+		scoreMoves(moveList, bestMove, pos, threadData, moveScores);
+		for (int i = 0; i < moveList->count; i++) {
+			pickMove(moveList, moveScores, i);
 		}
 
 		// Lazy SMP Root Move Rotation
@@ -476,13 +479,10 @@ namespace Sloth {
 				moveList->moves[i] = rotated[i];
 			}
 		}
-
-		delete[] moveScores;
 	}
 
 
 	static int quiescence(int alpha, int beta, int depth, Position& pos, Threads::ThreadData* threadData) {
-		// TODO: try to return 0 if position is draw
 
 		if (threadData->ply > threadData->maxPly) threadData->maxPly = threadData->ply;
 
@@ -532,23 +532,26 @@ namespace Sloth {
 
 		Movegen::MoveList moveList[1];
 		Movegen::generateMoves(pos, moveList, !inCheck);
-		sortMoves(moveList, 0, pos, threadData);
+		int moveScores[256];
+		scoreMoves(moveList, 0, pos, threadData, moveScores);
 
 		int legalMoves = 0;
 
 		for (int c = 0; c < moveList->count; c++) {
+			pickMove(moveList, moveScores, c);
 			int move = moveList->moves[c];
 
-			if (!inCheck && see(move, pos) < 0) {
-				continue;
+			if (!inCheck && getMoveCapture(move)) {
+				bool losing = moveScores[c] == PV_MOVE_SCORE ? see(move, pos) < 0 : moveScores[c] < 0;
+				if (losing) continue;
 			}
 
-			copyBoard(pos);
+			copyBoardNoAcc(pos);
 			threadData->ply++;
 			pos.repetitionIndex++;
 			pos.repetitionTable[pos.repetitionIndex] = pos.hashKey;
 
-			if (pos.makeMove(pos, move, inCheck ? allMoves : captures) == 0) {
+			if (pos.makeMove(pos, move, inCheck ? allMoves : captures, false) == 0) {
 				threadData->ply--;
 				pos.repetitionIndex--;
 				continue;
@@ -556,13 +559,16 @@ namespace Sloth {
 
 			legalMoves++;
 
+			pushAccumulator(pos, move);
 			int score = -quiescence(-beta, -alpha, depth, pos, threadData);
 			threadData->ply--;
 			pos.repetitionIndex--;
-			takeBack(pos);
+			popAccumulator(pos);
+			takeBackNoAcc(pos);
 
 			if (pos.time.stopped == true || Threads::stopFlag) return 0;
 
+			// R2
 			if (score > eval) {
 				bestMove = move;
 
@@ -593,7 +599,7 @@ namespace Sloth {
 
 	static int historyBonus(int depth, bool good) {
 		int bonus = clamp(HistBonusMul * depth - HistBonusSub, 0, HistBonusMax);
-		return good ? bonus : -bonus / HistoryMalusDivisor;
+		return good ? bonus : -bonus * HistMalusPct / 100;
 	}
 
 	void updateHistory(int move, int depth, bool good, Threads::ThreadData* td) {
@@ -646,20 +652,21 @@ namespace Sloth {
 	}
 
 
-// TODO: consider
 int calculateReduction(int depth, int moveCount, bool pvNode, bool improving, 
                       int move, Position& pos, Threads::ThreadData* threadData) {
-    
-    if (moveCount < LmrMinMoveCount || depth < LmrMinDepth) return 0;
-    if (getMoveCapture(move) || getMovePromotion(move)) return 0;
-    // called after the move is made, so this node's killers are one ply up
+
     if (move == threadData->killerMoves[0][threadData->ply - 1] ||
         move == threadData->killerMoves[1][threadData->ply - 1]) return 0;
 
-    int R = std::max(1, (int)(LmrBase100 / 100.0 + log(depth) * log(moveCount) / (LmrDivisor100 / 100.0)));
+    double r = LmrBase100 / 100.0 + log(depth) * log(moveCount) / (LmrDivisor100 / 100.0);
 
     // Adjust based on node type
-    if (pvNode) R = std::max(1, R - LmrPvReduction);
+    if (pvNode) r -= LmrPvReduction100 / 100.0;
+
+    int R = std::max(1, (int)r);
+
+    // Reduce less if position is improving
+    //if (!improving) R++;
 
     // Reduce good-history moves less, bad-history moves more
     R = std::max(1, R - madeQuietHistory(move, threadData) / LmrHistoryDivisor);
@@ -678,6 +685,7 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 		threadData->pvLength[threadData->ply] = threadData->ply; // inits the PV length
 
 		int score = 0;
+		//int bestMove = 0;
 		int hashFlag = hashfALPHA;
 
 		bool pvNode = beta - alpha > 1;
@@ -693,6 +701,7 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 		}
 
 		int kingCheck = pos.isSquareAttacked((pos.sideToMove == Colors::white) ? Bitboards::getLs1bIndex(pos.bitboards[Piece::K]) : Bitboards::getLs1bIndex(pos.bitboards[Piece::k]), pos.sideToMove ^ 1);
+		const int iterationDepth = depth; // unextended depth, for currmove output
 		if (kingCheck) depth++;
 
 		int bestMove    = 0;
@@ -750,22 +759,15 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 
 		if (threadData->ply && !pvNode && depth < 2 && (staticEval + RfpQMargin) <= alpha) return quiescence(alpha, beta, depth, pos, threadData);
 
-		if (depth < 3 && !pvNode && !kingCheck && abs(beta - 1) > -VALUE_INFINITE + 100) {
-			int evalMargin = RfpMargin1PerDepth * depth;
-
-			if (staticEval - evalMargin >= beta) {
-				return staticEval - evalMargin;
-			}
-		}
-
-		// New beta pruning
+		// Reverse futility pruning
 		if (!pvNode && !kingCheck && depth <= 8 && staticEval - RfpMargin2PerDepth * std::max(0, (depth - improving)) >= beta) {
 			return staticEval;
 		}
 
 		// null move pruning
-		if (depth >= NmpMinDepth && !kingCheck && threadData->ply && hasNonPawnMaterial(pos) && abs(beta) < MATE_SCORE) {
-			copyBoard(pos);
+		if (depth >= NmpMinDepth && !pvNode && !kingCheck && threadData->ply && currentSS->currentMove != 0
+			&& staticEval >= beta && hasNonPawnMaterial(pos) && abs(beta) < MATE_SCORE) {
+			copyBoardNoAcc(pos);
 
 			threadData->ply++;
 			threadData->ss[threadData->ply].currentMove = 0; // no previous move for continuation history
@@ -780,14 +782,16 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 			pos.sideToMove ^= 1; // switching the side gives the opponent an extra move to make
 			pos.hashKey ^= Zobrist::sideKey;
 
-			int nmpReduction = NmpBaseReduction + (depth >= NmpDepthThreshold ? NmpDepthBonusReduction : 0);
-			int nmpDepth = std::max(depth - 2 - nmpReduction, 0);
+			// Reduce more at higher depth and the further the static eval is above beta
+			int nmpReduction = NmpBaseReduction + depth / NmpDepthDivisor
+				+ std::min((staticEval - beta) / NmpEvalDivisor, NmpEvalMaxReduction);
+			int nmpDepth = std::max(depth - nmpReduction, 0);
 			score = -negamax(-beta, -beta + 1, nmpDepth, !cutnode, pos, threadData);
 
 			threadData->ply--;
 			pos.repetitionIndex--;
 
-			takeBack(pos);
+			takeBackNoAcc(pos);
 
 			if (pos.time.stopped == true || (Threads::stopFlag)) return 0; // returns 0 if time is up
 
@@ -835,20 +839,22 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 					continue;
 				}
 
-				copyBoard(pos);
+				copyBoardNoAcc(pos);
 
 				threadData->ply++;
 
 				pos.repetitionIndex++;
 				pos.repetitionTable[pos.repetitionIndex] = pos.hashKey;
 
-				if (pos.makeMove(pos, captureList->moves[c], allMoves) == 0) {
+				if (pos.makeMove(pos, captureList->moves[c], allMoves, false) == 0) {
 					threadData->ply--;
 
 					pos.repetitionIndex--;
 
 					continue; // skip to next move
 				}
+
+				pushAccumulator(pos, captureList->moves[c]);
 
 				threadData->ss[threadData->ply].currentMove = captureList->moves[c];
 
@@ -861,7 +867,8 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 				threadData->ply--;
 				pos.repetitionIndex--;
 
-				takeBack(pos);
+				popAccumulator(pos);
+				takeBackNoAcc(pos);
 
 				if (score >= probCutBeta) {
 					writeHashEntry(score, captureList->moves[c], reducedDepth, hashfBETA, pos, threadData);
@@ -874,11 +881,12 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 		Movegen::MoveList moveList[1];
 		Movegen::generateMoves(pos, moveList, false);
 
-		if (threadData->followPV) {
-			enablePVScoring(moveList, threadData);
+		int moveScores[256];
+		if (isRoot) {
+			sortMoves(moveList, bestMove, pos, threadData);
+		} else {
+			scoreMoves(moveList, bestMove, pos, threadData, moveScores);
 		}
-
-		sortMoves(moveList, bestMove, pos, threadData); // sort the moves
 
 		int movesSearched = 0;
 
@@ -887,15 +895,16 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 		int triedQuietsCount = 0;
 
 		for (int c = 0; c < moveList->count; c++) {
+			if (!isRoot) pickMove(moveList, moveScores, c);
 			const int move = moveList->moves[c];
 
-			copyBoard(pos);
+			copyBoardNoAcc(pos);
 
 			threadData->ply++;
 			pos.repetitionIndex++;
 			pos.repetitionTable[pos.repetitionIndex] = pos.hashKey;
 
-			if (pos.makeMove(pos, moveList->moves[c], allMoves) == 0) { // make sure to only make the legal moves
+			if (pos.makeMove(pos, moveList->moves[c], allMoves, false) == 0) { // make sure to only make the legal moves
 				threadData->ply--;
 
 				pos.repetitionIndex--;
@@ -916,9 +925,9 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 
 				if (elapsed >= CURRMOVE_INITIAL_DELAY && elapsedSinceLast >= CURRMOVE_INTERVAL) {
                 printf("info depth %d currmove %s currmovenumber %d\n",
-                depth,
+                iterationDepth,
                 Movegen::moveToString(move).c_str(),
-                c + 1);
+                legalMoves + 1);
 
 					lastCurrmoveOutput = now;
 					reportedCurrMove = true;
@@ -927,13 +936,10 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 
 			legalMoves++;
 
-		if (movesSearched == 0) {
-				score = -negamax(-beta, -alpha, depth - 1, !cutnode, pos, threadData);
-			} 
-			else {
-				score = alpha + 1;
-				bool skipMove = false;
-				
+			// The first move is always searched, later ones may be pruned
+			bool skipMove = false;
+
+			if (movesSearched > 0) {
 				// **FUTILITY PRUNING**
 				if (canFutilityPrune && (legalMoves > 1)) {
 					if (!givesCheck
@@ -950,8 +956,9 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 				
 				// **LATE MOVE PRUNING**
 				if (!skipMove && threadData->ply && !pvNode && depth <= LmpMaxDepth && !kingCheck && !givesCheck &&
-					!getMoveCapture(move) && (legalMoves > LmpBase + LmpMult * depth * depth)) {
-					skipMove = true;
+					!getMoveCapture(move) && !getMovePromotion(move)) {
+					int lmpCount = (LmpBase100 + LmpMult100 * depth * depth) / (improving ? 100 : 200);
+					if (legalMoves > lmpCount) skipMove = true;
 				}
 
 				// **HISTORY PRUNING**
@@ -961,27 +968,32 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 						skipMove = true;
 					}
 				}
-				
-				if (skipMove) {
-					pos.repetitionIndex--;
-					threadData->ply--;
-					takeBack(pos);
-					continue;
-				}
-				
+			}
+
+			if (skipMove) {
+				pos.repetitionIndex--;
+				threadData->ply--;
+				takeBackNoAcc(pos);
+				continue;
+			}
+
+			pushAccumulator(pos, move);
+
+			if (movesSearched == 0) {
+				score = -negamax(-beta, -alpha, depth - 1, !cutnode, pos, threadData);
+			}
+			else {
+				score = alpha + 1;
+
 				// **LATE MOVE REDUCTION (LMR)**
-				int reduction = calculateReduction(depth, movesSearched, pvNode, improving, move, pos, threadData);
-				if (givesCheck) reduction = std::max(0, reduction - 1);
-				bool doLMR = false;
-				
-				if (movesSearched > 1 && depth >= LmrMinDepth && !kingCheck && !getMoveCapture(move)  && !getMovePromotion(move)) {
-					
-					doLMR = true;
+				int reduction = 0;
+				if (movesSearched > 1 && depth >= LmrMinDepth && !kingCheck && !getMoveCapture(move) && !getMovePromotion(move)) {
+					reduction = calculateReduction(depth, movesSearched, pvNode, improving, move, pos, threadData);
+					if (givesCheck) reduction = std::max(0, reduction - 1);
 				}
 
-				
 				// **PRINCIPAL VARIATION SEARCH (PVS)**
-				if (doLMR && reduction > 0) {
+				if (reduction > 0) {
 					// First try reduced depth search with null window
 					score = -negamax(-alpha - 1, -alpha, depth - 1 - reduction, true, pos, threadData);
 					
@@ -1005,13 +1017,13 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 			threadData->ply--;
 			pos.repetitionIndex--;
 
-			takeBack(pos);
+			popAccumulator(pos);
+			takeBackNoAcc(pos);
 
 			if (pos.time.stopped == true || Threads::stopFlag) return 0;
 
 			movesSearched++;
 
-			// Searched quiets are penalized on cutoff, penalzing pruned ones would push history down
 			if (!getMoveCapture(move) && triedQuietsCount < 256) {
 				triedQuiets[triedQuietsCount++] = move;
 			}
@@ -1024,16 +1036,13 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 
 				alpha = score; // PV node
 
-				// TODO: see if only the main thread has to update PV
-				//if (threadData->threadId == 0) {
-					threadData->pvTable[threadData->ply][threadData->ply] = move;
-	
-					for (int next = threadData->ply + 1; next < threadData->pvLength[threadData->ply + 1]; next++) {
-						threadData->pvTable[threadData->ply][next] = threadData->pvTable[threadData->ply + 1][next];
-					}
-	
-					threadData->pvLength[threadData->ply] = threadData->pvLength[threadData->ply + 1];
-				//}
+				threadData->pvTable[threadData->ply][threadData->ply] = move;
+
+				for (int next = threadData->ply + 1; next < threadData->pvLength[threadData->ply + 1]; next++) {
+					threadData->pvTable[threadData->ply][next] = threadData->pvTable[threadData->ply + 1][next];
+				}
+
+				threadData->pvLength[threadData->ply] = threadData->pvLength[threadData->ply + 1];
 
 				if (score >= beta) {
 					writeHashEntry(beta, bestMove, depth, hashfBETA, pos, threadData);
@@ -1077,9 +1086,6 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 		threadData->score = 0;
 		threadData->nodes = 0;
 
-		threadData->followPV = false;
-		threadData->scorePV = false;
-
 		memset(threadData->killerMoves, 0, sizeof(threadData->killerMoves));
 		memset(threadData->historyMoves, 0, sizeof(threadData->historyMoves));
 		std::fill(threadData->continuationHistory.begin(), threadData->continuationHistory.end(), 0);
@@ -1116,9 +1122,6 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 		for (int curDepth = 1; curDepth <= threadData->depth; curDepth++) {
 			if (threadData->pos.time.stopped || Threads::stopFlag) break;
 
-			if (threadData->threadId == 0) {
-				threadData->followPV = true;
-			}
 			threadData->maxPly = 0;
 
 			int delta = AspirationWindow;
@@ -1174,6 +1177,14 @@ int calculateReduction(int depth, int moveCount, bool pvNode, bool improving,
 					printf(" ");
 				}
 				printf("\n");
+			}
+
+			if (threadData->threadId == 0
+				&& Threads::timeControlActive.load(std::memory_order_relaxed)
+				&& !Threads::pondering.load(std::memory_order_relaxed)
+				&& threadData->pos.time.getTimeMs() >= Threads::softStopTimeMs.load(std::memory_order_relaxed)) {
+				Threads::stopFlag.store(true, std::memory_order_relaxed);
+				break;
 			}
 		}
 

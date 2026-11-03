@@ -171,11 +171,12 @@ namespace Sloth {
 
     void resetTimeControl(Position& pos) {
         pos.time.quit = false;
-        pos.time.movesToGo = 30;
+        pos.time.movesToGo = 0;
         pos.time.moveTime = -1;
         pos.time.time = -1;
         pos.time.inc = 0;
         pos.time.startTime = 0;
+        pos.time.softStopTime = 0;
         pos.time.stopTime = 0;
         pos.time.timeSet = 0;
         pos.time.stopped = 0;
@@ -234,18 +235,11 @@ namespace Sloth {
         }
 
         if (!perft) {
-            if (pos.time.moveTime != -1) {
-                pos.time.time = pos.time.moveTime;
-                pos.time.movesToGo = 1;
-            }
-
             pos.time.startTime = pos.time.getTimeMs();
 
-            if (pos.time.time != -1) {
+            if (pos.time.time != -1 || pos.time.moveTime != -1) {
                 pos.time.timeSet = 1;
-                pos.time.time /= pos.time.movesToGo;
-                if (pos.time.time > 1500) pos.time.time -= 50;
-                pos.time.stopTime = pos.time.startTime + pos.time.time + pos.time.inc;
+                pos.time.allocate();
             }
 
             if (depth == -1 || depth > MAX_PLY - 1) {
@@ -262,7 +256,7 @@ namespace Sloth {
             if (pos.occupancies[Colors::both] == 0ULL)
                 UCI::parsePosition(game, "position startpos");
 
-            Perft::perftTest(depth, pos);
+            Perft::perftTest(depth, pos, numThreads);
         }
 
         delete[] cmdCpy;
