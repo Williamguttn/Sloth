@@ -64,7 +64,15 @@ If you encounter issues with the binary you compiled with NNUE embedded, try rem
 
 I have not been able to test Sloth on ARM devices. Makefiles are still available in ```/build```.
 
-  
+
+# AI Transparency
+AI has assisted with:
+* Implementation of NNUE
+* Creating build files
+* Setting up the OpenBench testing framework
+* Finding weaknesses in the search code
+
+I, the human author, still spend a lot of time researching top engines, seeing how they implement features and try to implement them myself with a lot of failure and success. I aim to not let this project become full of slopcode. As the search file grows more complicated, I find myself spending more and more time generating data and training networks, as I believe most of the ELO can be found there. Data generation, testing, training and implementation of new features are mostly done by me, with occasional AI assistance where I end up stuck.
 
 # What is this project based on?
 
@@ -74,7 +82,7 @@ Sloth is based on the [BBC chess engine](https://www.chessprogramming.org/BBC) m
 
 chess. And for that, I will always be grateful. Without his knowledge, none of this would be possible.
 
-  
+
 
 # Thanks to:
 

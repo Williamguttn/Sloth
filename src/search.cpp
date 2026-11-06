@@ -652,29 +652,29 @@ namespace Sloth {
 	}
 
 
-int calculateReduction(int depth, int moveCount, bool pvNode, bool improving, 
-                      int move, Position& pos, Threads::ThreadData* threadData) {
+	int calculateReduction(int depth, int moveCount, bool pvNode, bool improving, 
+						int move, Position& pos, Threads::ThreadData* threadData) {
 
-    if (move == threadData->killerMoves[0][threadData->ply - 1] ||
-        move == threadData->killerMoves[1][threadData->ply - 1]) return 0;
+		if (move == threadData->killerMoves[0][threadData->ply - 1] ||
+			move == threadData->killerMoves[1][threadData->ply - 1]) return 0;
 
-    double r = LmrBase100 / 100.0 + log(depth) * log(moveCount) / (LmrDivisor100 / 100.0);
+		double r = LmrBase100 / 100.0 + log(depth) * log(moveCount) / (LmrDivisor100 / 100.0);
 
-    // Adjust based on node type
-    if (pvNode) r -= LmrPvReduction100 / 100.0;
+		// Adjust based on node type
+		if (pvNode) r -= LmrPvReduction100 / 100.0;
 
-    int R = std::max(1, (int)r);
+		int R = std::max(1, (int)r);
 
-    // Reduce less if position is improving
-    //if (!improving) R++;
+		// Reduce less if position is improving
+		//if (!improving) R++;
 
-    // Reduce good-history moves less, bad-history moves more
-    R = std::max(1, R - madeQuietHistory(move, threadData) / LmrHistoryDivisor);
+		// Reduce good-history moves less, bad-history moves more
+		R = std::max(1, R - madeQuietHistory(move, threadData) / LmrHistoryDivisor);
 
-    R = std::min(R, depth - 1);
+		R = std::min(R, depth - 1);
 
-    return R;
-}
+		return R;
+	}
 
 	int Search::negamax(int alpha, int beta, int depth, bool cutnode, Position& pos, Threads::ThreadData* threadData) {
 
