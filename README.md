@@ -16,7 +16,7 @@ Sloth started as a beginner project, but over time, it has become a fairly stron
 
 # Rating
 
-On the CCRL 40/15 rating list, Sloth 2.3 currently sits at 3169 `±` 22.
+On the CCRL 40/15 rating list, Sloth 2.5 currently sits at 3379 `±` 20.
 
 Sloth also plays online every once in a while on Lichess:
 [SlothComputer on Lichess](https://lichess.org/@/SlothComputer)
